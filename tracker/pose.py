@@ -79,7 +79,12 @@ def ear_to_blink(ear: float) -> float:
 
 
 def head_pose(landmarks, height: int, width: int) -> dict | None:
-    """Devuelve {"head_yaw", "head_pitch"} en grados, o None si no se puede."""
+    """Devuelve {"head_yaw", "head_pitch"} en grados, o None si no se puede.
+
+    La nariz se proyecta sobre el eje de los ojos: el componente a lo largo de
+    la línea entre las esquinas es el giro (yaw) y el perpendicular es el
+    cabeceo (pitch). Así una cabeza inclinada de costado no se lee como girada.
+    """
     if width <= 0 or height <= 0:
         return None
 
@@ -87,19 +92,32 @@ def head_pose(landmarks, height: int, width: int) -> dict | None:
     eye_b = landmarks[EYE_CORNER_B]
     nose = landmarks[NOSE_TIP]
 
-    left_x, right_x = sorted((eye_a.x, eye_b.x))
-    eye_span = right_x - left_x
-    if eye_span < 1e-4:
+    # Esquina izquierda y derecha en la imagen, sin importar el índice (cambia
+    # si la imagen se espeja). La y se pasa a unidades de ancho para que la
+    # distancia entre ojos y el corrimiento de la nariz estén en la misma escala.
+    aspect = height / width
+    if eye_a.x <= eye_b.x:
+        eye_left, eye_right = eye_a, eye_b
+    else:
+        eye_left, eye_right = eye_b, eye_a
+
+    mid_x = (eye_left.x + eye_right.x) * 0.5
+    mid_y = (eye_left.y + eye_right.y) * 0.5
+    eye_x = eye_right.x - eye_left.x
+    eye_y = (eye_right.y - eye_left.y) * aspect
+    span = math.hypot(eye_x, eye_y)
+    if span < 1e-4:
         return None
 
-    # x viene normalizado por el ancho e y por el alto: para compararlos hay
-    # que pasar todo a la misma unidad (anchos de imagen).
-    yaw_ratio = (nose.x - left_x) / eye_span - 0.5
-    yaw = math.degrees(math.atan(yaw_ratio / NOSE_DEPTH_RATIO))
+    nose_x = nose.x - mid_x
+    nose_y = (nose.y - mid_y) * aspect
+    # Producto escalar contra el eje de los ojos y contra su perpendicular.
+    along = (nose_x * eye_x + nose_y * eye_y) / span
+    across = (nose_x * -eye_y + nose_y * eye_x) / span
 
-    eye_mid_y = (eye_a.y + eye_b.y) * 0.5
-    vertical = (nose.y - eye_mid_y) * (height / width) / eye_span
-    pitch = math.degrees(math.atan((NOSE_HEIGHT_RATIO - vertical) / NOSE_DEPTH_RATIO))
+    yaw = math.degrees(math.atan((along / span) / NOSE_DEPTH_RATIO))
+    pitch = math.degrees(math.atan(
+        (NOSE_HEIGHT_RATIO - across / span) / NOSE_DEPTH_RATIO))
 
     return {
         "head_yaw": max(-MAX_HEAD_DEGREES, min(MAX_HEAD_DEGREES, yaw)),

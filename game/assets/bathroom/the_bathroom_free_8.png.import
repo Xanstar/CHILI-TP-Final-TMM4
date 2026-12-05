@@ -3,9 +3,10 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://cx411yka4jfan"
-path="res://.godot/imported/the_bathroom_free_8.png-43b926d7559ded50755715d5624fe73d.ctex"
+path.s3tc="res://.godot/imported/the_bathroom_free_8.png-43b926d7559ded50755715d5624fe73d.s3tc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "e4a09d44a626fa2c9c2a5cca9c53bfb1"
@@ -14,11 +15,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/bathroom/the_bathroom_free_8.png"
-dest_files=["res://.godot/imported/the_bathroom_free_8.png-43b926d7559ded50755715d5624fe73d.ctex"]
+dest_files=["res://.godot/imported/the_bathroom_free_8.png-43b926d7559ded50755715d5624fe73d.s3tc.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -40,4 +41,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=1
+detect_3d/compress_to=0

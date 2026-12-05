@@ -52,6 +52,16 @@ func _ready() -> void:
 
 	# El HUD tiene que enseñar el gesto, no una tecla.
 	_expect("llevás" not in game.call("_target_text"), "sin nada en la mano no habla de llevás")
+	game.looked_remedy = null
+	game.targeted_remedy = null
+	EyeInput._ingest(_face_frame(0.0, 0.0), 1.0 / 60.0)
+	EyeInput.left_move_ready = false
+	_expect("calibrar" in game.call("_target_text"),
+		"el HUD enseña a calibrar la mano")
+	EyeInput.left_move_ready = true
+	_expect("avanzar" in game.call("_target_text"),
+		"el HUD enseña a acercar y alejar la mano")
+	game._has_moved = true
 	var third: Pickup = game.remedies[2]
 	game.looked_remedy = third
 	_expect("palma" in game.call("_target_text"), "el HUD enseña el gesto de agarrar")
@@ -83,6 +93,8 @@ func _ready() -> void:
 	await get_tree().process_frame
 
 	await _check_autostart()
+	await _check_grab_assist()
+	await _check_forward_movement()
 	await _check_win_ending()
 	await _check_blackout_ending()
 
@@ -142,6 +154,126 @@ func _check_autostart() -> void:
 	EyeInput._ingest(_face_frame(0.0, 0.0), 1.0 / 60.0)
 	game.call("_process", Game.AUTO_START_AFTER + 0.1)
 	_expect(game.running, "con la cara a la vista el juego arranca solo")
+	game.queue_free()
+	await get_tree().process_frame
+
+
+## La cámara se asoma unos grados hacia el remedio objetivo y vuelve sola.
+func _check_grab_assist() -> void:
+	var game: Game = await _fresh_game()
+	EyeInput._ingest(_face_frame(0.0, 0.0), 1.0 / 60.0)
+	game.camera.recenter(0.0)
+	game.call("_update_camera", 1.0 / 60.0)
+	var base_yaw: float = game.camera.base_heading_degrees()
+	var base_pitch: float = game.camera.base_pitch_degrees()
+
+	# Remedio a la derecha y un poco abajo de la mirada.
+	var remedy: Pickup = game.remedies[0]
+	remedy.global_position = game.camera.global_position + Vector3(0.5, -0.2, -2.0)
+	game.targeted_remedy = remedy
+	game.carried = null
+	game.call("_update_aim_assist", 1.0)
+	_expect(game.camera.rotation_degrees.y < base_yaw - 0.5,
+		"la cámara se asoma hacia el remedio de la derecha")
+	_expect(game.camera.rotation_degrees.x < base_pitch - 0.5,
+		"la cámara baja un poco hacia el remedio")
+
+	game.targeted_remedy = null
+	game.call("_update_aim_assist", 1.0)
+	_expect(absf(game.camera.rotation_degrees.y - base_yaw) < 0.1
+		and absf(game.camera.rotation_degrees.x - base_pitch) < 0.1,
+		"la asistencia se suelta sin objetivo")
+
+	game.queue_free()
+	await get_tree().process_frame
+
+
+## La locomoción: con la palma izquierda abierta, acercarla a la cámara hace
+## avanzar y alejarla hace retroceder. También comprueba que la cápsula choque.
+func _check_forward_movement() -> void:
+	var game: Game = await _fresh_game()
+	_expect(game.mover != null, "el cuerpo que avanza existe")
+
+	var step := 1.0 / 60.0
+	EyeInput._ingest(_face_frame(0.0, 0.0), step)
+	EyeInput.call("_reset_move")
+
+	# Calibrar la mano quieta a una distancia cómoda.
+	for i in 45:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.050), step)
+		EyeInput._update_move(step)
+	_expect(EyeInput.left_move_ready, "la mano queda calibrada en el neutro")
+
+	var start := game.camera.global_position
+	var forward := -game.camera.global_transform.basis.z
+	forward.y = 0.0
+	forward = forward.normalized()
+
+	# Acercar la mano: avanzar.
+	for i in 60:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.080), step)
+		EyeInput._update_move(step)
+		game.call("_update_advance", step)
+
+	var moved := game.camera.global_position - start
+	moved.y = 0.0
+	_expect(moved.length() > 0.3, "acercar la mano izquierda hace avanzar")
+	_expect(moved.normalized().dot(forward) > 0.9, "avanza hacia donde mira")
+	_expect(is_equal_approx(game.camera.global_position.y, start.y),
+		"avanzar no cambia la altura de los ojos")
+
+	# Volver al neutro: frenar y no quedar deslizando.
+	for i in 45:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.050), step)
+		EyeInput._update_move(step)
+		game.call("_update_advance", step)
+	var resting := game.camera.global_position
+	for i in 30:
+		game.call("_update_advance", step)
+	_expect(game.camera.global_position.distance_to(resting) < 0.01,
+		"al volver al neutro se detiene")
+
+	# Alejar la mano: retroceder.
+	var back_start := game.camera.global_position
+	for i in 90:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.030), step)
+		EyeInput._update_move(step)
+		game.call("_update_advance", step)
+	var backed := game.camera.global_position - back_start
+	backed.y = 0.0
+	_expect(backed.length() > 0.15, "alejar la mano izquierda hace retroceder")
+	_expect(backed.normalized().dot(forward) < -0.9, "retrocede de espaldas")
+
+	# Pared de prueba a 0.9 m: la cápsula tiene que frenar antes de atravesarla.
+	var wall := StaticBody3D.new()
+	var wall_shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.6, 1.6, 0.2)
+	wall_shape.shape = box
+	wall.add_child(wall_shape)
+	game.add_child(wall)
+	var ahead := -game.camera.global_transform.basis.z
+	ahead.y = 0.0
+	ahead = ahead.normalized()
+	wall.global_position = game.camera.global_position \
+		+ ahead * 0.9 + Vector3(0.0, -0.5, 0.0)
+	wall.look_at(wall.global_position + ahead, Vector3.UP)
+	await get_tree().physics_frame
+
+	var before_wall := game.camera.global_position
+	for i in 120:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.090), step)
+		EyeInput._update_move(step)
+		game.call("_update_advance", step)
+	var into_wall := game.camera.global_position - before_wall
+	into_wall.y = 0.0
+	_expect(into_wall.length() > 0.2, "la cápsula llega hasta la pared")
+	_expect(into_wall.length() < 0.85, "la pared frena el avance")
+
+	# Dejar la entrada limpia: si no, el resto de las pruebas hereda el avance.
+	EyeInput._ingest({"left_hand": false, "left_gesture": "None"}, step)
+	EyeInput.call("_reset_move")
+	wall.queue_free()
 	game.queue_free()
 	await get_tree().process_frame
 
@@ -258,8 +390,59 @@ func _check_input() -> void:
 	_expect(grabs[0] == 1, "un puño sostenido no repite el agarre")
 	EyeInput.grab.disconnect(counter)
 
+	# La locomoción: la palma izquierda abierta se calibra quieta y después
+	# funciona como joystick de profundidad. Acercarla avanza, alejarla atrás.
+	EyeInput.call("_reset_move")
+	for i in 45:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.050), step)
+		EyeInput._update_move(step)
+	_expect(EyeInput.left_move_ready, "la palma quieta se calibra")
+	_expect(absf(EyeInput.left_move_axis) < 0.05, "en el neutro no se mueve")
+
+	for i in 30:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.080), step)
+		EyeInput._update_move(step)
+	_expect(EyeInput.left_move_axis > 0.4, "acercar la palma pide avanzar")
+
+	# MediaPipe a veces no clasifica la palma y manda "None": igual debe mover.
+	for i in 20:
+		EyeInput._ingest(_left_hand_frame("None", 0.080), step)
+		EyeInput._update_move(step)
+	_expect(EyeInput.left_move_axis > 0.4, "un gesto sin clasificar no frena")
+
+	# Perder la mano un par de cuadros no frena en seco; después sí.
+	for i in 3:
+		EyeInput._ingest({"face": true, "left_hand": false,
+			"left_gesture": "None"}, step)
+		EyeInput._update_move(step)
+	_expect(EyeInput.left_move_axis > 0.3, "un parpadeo de la mano no frena")
+	for i in 30:
+		EyeInput._ingest({"face": true, "left_hand": false,
+			"left_gesture": "None"}, step)
+		EyeInput._update_move(step)
+	_expect(absf(EyeInput.left_move_axis) < 0.05, "sin mano se frena")
+
+	for i in 40:
+		EyeInput._ingest(_left_hand_frame("Open_Palm", 0.035), step)
+		EyeInput._update_move(step)
+	_expect(EyeInput.left_move_axis < -0.3, "alejar la palma pide retroceder")
+
+	# El puño queda para la puerta: no mueve aunque cambie la profundidad.
+	for i in 30:
+		EyeInput._ingest(_left_hand_frame("Closed_Fist", 0.080), step)
+		EyeInput._update_move(step)
+	_expect(absf(EyeInput.left_move_axis) < 0.05, "el puño no mueve a Kaiser")
+
+	# Bajar la mano un rato olvida el neutro: la próxima vez se recalibra.
+	for i in 70:
+		EyeInput._ingest({"face": true, "left_hand": false, "left_gesture": "None"}, step)
+		EyeInput._update_move(step)
+	_expect(not EyeInput.left_move_ready, "al bajar la mano se olvida el neutro")
+
 	# Se deja la entrada limpia para el resto de las pruebas.
-	EyeInput._ingest({"face": false, "hand": false, "gesture": "None"}, 1.0)
+	EyeInput._ingest({"face": false, "hand": false, "gesture": "None",
+		"left_hand": false, "left_gesture": "None"}, 1.0)
+	EyeInput.call("_reset_move")
 
 
 func _face_frame(left: float, right: float, yaw := 0.0) -> Dictionary:
@@ -269,4 +452,19 @@ func _face_frame(left: float, right: float, yaw := 0.0) -> Dictionary:
 		"head_pitch": 0.0,
 		"blink_l": left,
 		"blink_r": right,
+	}
+
+
+## Paquete completo con la mano izquierda: la cara también va, si no el juego
+## pierde el seguimiento mientras dura la prueba.
+func _left_hand_frame(gesture: String, depth: float) -> Dictionary:
+	return {
+		"face": true,
+		"head_yaw": 0.0,
+		"head_pitch": 0.0,
+		"blink_l": 0.0,
+		"blink_r": 0.0,
+		"left_hand": true,
+		"left_gesture": gesture,
+		"hand_depth": depth,
 	}

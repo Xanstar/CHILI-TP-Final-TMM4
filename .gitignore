@@ -1,5 +1,5 @@
 # Godot
-.godot/
+game/.godot/
 exports/
 *.translation
 

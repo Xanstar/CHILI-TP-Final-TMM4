@@ -3,9 +3,10 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://dpoh646htmaw1"
-path="res://.godot/imported/first-aid-kit_first-aid-kit_lid_metallic-first-aid-kit_lid_roughness.jpg-dd0c0c0d7881e39af6b231ef8431d3d0.ctex"
+path.s3tc="res://.godot/imported/first-aid-kit_first-aid-kit_lid_metallic-first-aid-kit_lid_roughness.jpg-dd0c0c0d7881e39af6b231ef8431d3d0.s3tc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "a9d03ade0d7eb6ccd387cc6ad90505cf"
@@ -14,11 +15,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/remedies/first-aid-kit/first-aid-kit_first-aid-kit_lid_metallic-first-aid-kit_lid_roughness.jpg"
-dest_files=["res://.godot/imported/first-aid-kit_first-aid-kit_lid_metallic-first-aid-kit_lid_roughness.jpg-dd0c0c0d7881e39af6b231ef8431d3d0.ctex"]
+dest_files=["res://.godot/imported/first-aid-kit_first-aid-kit_lid_metallic-first-aid-kit_lid_roughness.jpg-dd0c0c0d7881e39af6b231ef8431d3d0.s3tc.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -40,4 +41,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=1
+detect_3d/compress_to=0

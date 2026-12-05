@@ -220,7 +220,7 @@ cambios de contenido:
 - `head_yaw` / `head_pitch` están en **grados**, no normalizados.
 - `gesture` es la mano derecha y `left_gesture` la izquierda. Los campos del zoom
   se renombraron porque el zoom se apagó y la izquierda pasó a manejar la puerta
-  (ver 5.7). `hand_depth` se sigue mandando pero el juego lo ignora.
+  (ver 5.7). `hand_depth` se sigue mandando; hoy lo usa la locomoción (ver 5.8).
 - `"sin cara"` (`face: false`) ya no significa "ojos cerrados": son dos estados
   distintos y el juego los trata distinto.
 
@@ -275,6 +275,33 @@ cambios de contenido:
 - La cámara ya no acepta rotación externa: `follow()` es la única fuente de
   rotación, y por eso las tomas de verificación usan una `Camera3D` propia.
 
+### 4.6 Pulido del detector de cabeza
+
+- **Compensación de roll.** `pose.py` ya no compara la nariz contra la x de los
+  ojos: proyecta el vector nariz–ojos sobre el eje real entre las esquinas
+  oculares. El componente a lo largo de ese eje es el giro y el perpendicular
+  es el cabeceo. Inclinar la cabeza de costado ya no se lee como girarla, y hay
+  pruebas sintéticas con 20° de roll.
+- **Filtro de saltos.** `tracker.py` descarta un salto de más de 25° entre dos
+  cuadros; si se repite tres veces, lo acepta (era un movimiento real). Evita
+  que un landmark que se va al diablo mueva la cámara de golpe.
+- **Calibración promediada.** `main.gd` acumula la pose durante el arranque
+  (1,2 s) y fija el cero con el promedio, en vez de copiar un solo cuadro.
+- **Respuesta más directa.** `HEAD_SMOOTHING` subió de 8 a 16: sumado al
+  suavizado de `GazeCamera`, la cabeza ya no queda un quinto de segundo atrás.
+- **Gracia con la mano cerca.** `FACE_GRACE` subió a 2,5 s: cuando la mano
+  izquierda tapa parte de la cara para avanzar, se sostiene la última pose el
+  tiempo suficiente para completar un tramo.
+
+### 4.7 Ganancias separadas de cabeza
+
+El giro horizontal y el cabeceo ya no comparten sensibilidad:
+
+- `gain` (horizontal) subió a 2,5: con menos cuello se mira más a los costados.
+- `pitch_gain` (vertical) quedó en 1,1, con límites de 35° arriba y 20° abajo.
+  El eje Y se mueve menos, así que mirar arriba/abajo es más preciso.
+- `pitch_bias` sigue compensando que la webcam está arriba del monitor.
+
 ---
 
 ## 5. Cambios en el juego (reglas y objetos)
@@ -288,6 +315,7 @@ cambios de contenido:
 | Agarrar | cerrar el puño después de la palma |
 | Entregar | abrir la mano derecha mirando a CHILI con el remedio en la mano |
 | Abrir / cerrar la puerta | con la mano izquierda: puño (cerrar) o palma (abrir), mirando la puerta |
+| Avanzar / retroceder | con la mano izquierda abierta: acercarla a la cámara avanza, alejarla retrocede |
 | Zoom | apagado por ahora (ver 5.7) |
 | Arrancar | ponerse frente a la cámara: calibra sola |
 
@@ -360,8 +388,8 @@ mouse y la bandera `--mouse`. **No queda ninguna tecla en el juego.**
   `zoom_gesture` → `left_gesture`. Se llama `left_*` y no `door_*` porque es la
   mano, no la acción: si mañana la izquierda vuelve a hacer otra cosa, el nombre
   sigue sirviendo.
-- `hand_depth` sigue viajando en el paquete, pero el juego ya no lo usa: era el
-  tamaño de la mano izquierda para el zoom.
+- `hand_depth` sigue viajando en el paquete; después pasó a ser el eje de la
+  locomoción (ver 5.8).
 - El HUD de la puerta ahora dice "palma izquierda" / "puño izquierdo", y el
   depuración muestra qué gesto ve en cada mano.
 - `dev/smoke` prueba las dos cosas: la izquierda abre y cierra la puerta, y la
@@ -369,6 +397,79 @@ mouse y la bandera `--mouse`. **No queda ninguna tecla en el juego.**
 
 Archivos: `tracker/tracker.py`, `game/src/input/eye_input.gd`,
 `game/src/game/main.gd`, `game/dev/smoke.gd`.
+
+### 5.8 Locomoción con la mano izquierda
+
+El juego original no permitía moverse. Se agregó un desplazamiento hacia
+adelante y hacia atrás, controlado con la distancia de la mano izquierda a la
+cámara:
+
+- **La palma abierta es un joystick de profundidad.** El tracker manda
+  `hand_depth` (el tamaño de la mano en la imagen); acercarla a la cámara
+  agranda ese valor y avanza, alejarla lo achica y retrocede. La dirección es
+  siempre la mirada, sobre el plano horizontal.
+- **Calibración automática del neutro.** La primera vez que aparece la palma,
+  `eye_input.gd` espera 0,5 s de mano quieta a media distancia y guarda ese
+  tamaño como neutro. Alrededor del neutro hay una zona muerta del 12 % para que
+  no tiemble. Si la mano desaparece más de 1 s, se olvida el neutro y la próxima
+  vez se recalibra.
+- **Rangos asimétricos.** Acercar tiene más recorrido (`MOVE_FORWARD_RANGE`) que
+  alejar (`MOVE_BACK_RANGE`), porque el brazo se acaba antes.
+- **El puño no mueve.** La locomoción acepta `Open_Palm` y también `"None"`
+  (MediaPipe a veces no clasifica la palma). `Closed_Fist` queda solo para
+  cerrar la puerta, así que agarrar o cerrar no empuja a Kaiser. El índice
+  (`Pointing_Up`) se probó primero como gesto de avance, pero dependía de que el
+  clasificador lo reconociera; la profundidad resultó mucho más confiable.
+- **Una mano sola no se confunde.** Antes la asignación era `center_x > 0.5`:
+  una mano izquierda levantada cerca del centro se leía como derecha y el juego
+  no la veía. Ahora, con una sola mano, se usa la posición respecto de la cara
+  y, si está centrada, la etiqueta `Left`/`Right` de MediaPipe. Con dos manos se
+  mantiene la asignación por posición, que es la más estable. El tracker imprime
+  `[manos] ...` cuando cambia la asignación, para poder ver qué detectó.
+- **Bug corregido en el protocolo.** `tracker.py` calculaba `hand_depth` pero no
+  lo incluía en el paquete UDP. Por eso el juego recibía siempre 0 y la mano no
+  movía a nadie. Ahora viaja en cada paquete.
+- **Arranque y freno suaves.** `PlayerMover` lleva una velocidad firmada:
+  acelera mientras el eje se aleja del neutro y frena al volver. Avanzar va a
+  `speed` y retroceder a `back_speed`, más lento.
+- **Colisión real.** `player_mover.gd` genera colisión trimesh para las mallas
+  del baño al arrancar (~60 ms para 106 mallas) y mueve una cápsula debajo de la
+  cámara. La puerta del GLB también colisiona: cerrada bloquea, abierta libera el
+  hueco. No se puede atravesar una pared.
+- **La altura no cambia.** La cápsula devuelve solo X/Z a la cámara; los ojos
+  siguen a 0,65 m. No hay gravedad, escalones ni caídas.
+- **Feedback visual.** La pata izquierda de Kaiser se estira al avanzar y se
+  recoge al retroceder.
+- **Condiciones para moverse.** Solo con la partida en juego, la cara detectada
+  y los ojos abiertos. Durante un final o un apagón no se camina.
+- **Respaldo de gestos.** La clasificación geométrica de manos se movió a
+  `tracker/hands.py`, que reconoce palma, puño e índice cuando MediaPipe devuelve
+  `"None"`, y tiene su propia prueba sin cámara (`test_hands.py`).
+
+Archivos: `game/src/game/player_mover.gd` (nuevo),
+`game/src/input/eye_input.gd`, `game/src/game/main.gd`, `game/dev/smoke.gd`,
+`tracker/hands.py` (nuevo), `tracker/tracker.py`, `tracker/test_hands.py`
+(nuevo).
+
+### 5.9 Asistencia de agarre
+
+Agarrar con la cabeza era exigente: el objeto podía estar a la vista pero fuera
+del centro exacto. Se agregaron tres ayudas que no reemplazan la puntería:
+
+- **La cámara se asoma.** `GazeCamera.set_assist()` suma hasta ±7° de giro
+  horizontal y ±4° de cabeceo hacia el remedio más cercano a la mira. Se calcula
+  contra la orientación base de la cabeza (sin la asistencia), así no oscila, y
+  se suelta solo cuando no hay objetivo.
+- **Conos más anchos.** `remedy_angle` pasó de 15° a 22°, el lock-on usa 32° y
+  `_on_grab` tiene un último fallback de 40°. El gesto de palma + puño ya expresa
+  la intención, así que no hace falta centrar el objeto al píxel.
+- **Sensibilidad de avance.** El rango para llegar a velocidad máxima bajó de
+  55 % a 30 % de cambio de tamaño de la mano: se avanza con un movimiento corto,
+  sin necesidad de acercar la mano hasta tapar la cámara. Además, si la mano
+  desaparece un instante, el eje se sostiene 0,12 s antes de frenar.
+
+Archivos: `game/src/game/gaze_camera.gd`, `game/src/game/main.gd`,
+`game/src/input/eye_input.gd`, `game/dev/smoke.gd`.
 
 ---
 
@@ -445,6 +546,7 @@ Todas son escenas (no `--script`) porque necesitan el autoload `EyeInput`.
 | `dev/door_shot.tscn` | Cómo abre la puerta. |
 | `tracker/probe.py` | Detección en vivo: cara, ángulos, EAR y manos, con PNG por fase. |
 | `tracker/test_pose.py` | Geometría y EAR, sin cámara. |
+| `tracker/test_hands.py` | Gestos de mano (palma, puño, índice), sin cámara. |
 
 Antes **no había ninguna prueba**. Ahora hay una prueba de humo que corre sin
 ventana y sin cámara:
@@ -608,7 +710,10 @@ godot --headless --path game res://dev/probe_surface.tscn
 # 4. Geometría y EAR sin cámara.
 python tracker/test_pose.py
 
-# 5. Jugar.
+# 5. Gestos de mano sin cámara.
+python tracker/test_hands.py
+
+# 6. Jugar.
 python tracker/tracker.py
 godot --path game
 ```

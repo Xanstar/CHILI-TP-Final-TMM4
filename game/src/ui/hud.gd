@@ -1,6 +1,6 @@
 class_name Hud
 extends CanvasLayer
-## Toda la interfaz: viñeta de contagio, párpados, lista de remedios pendientes,
+## Toda la interfaz: viñeta de contagio, párpados, íconos de remedios pendientes,
 ## mensajes del centro, estado de la lectura y el panel de depuración (F1).
 ##
 ## No sabe nada del juego: solo recibe valores ya calculados.
@@ -21,6 +21,71 @@ void fragment() {
 
 const LID_COLOR := Color(0.02, 0.02, 0.03)
 
+## "off" = disponible (apagado), "on" = en la mano (prendido).
+## Las claves tienen que coincidir con los nombres de REMEDIES en main.gd.
+const REMEDY_ICONS := {
+	"Botiquín": {
+		"off": "res://assets/ui/remedios/botiquin_off.png",
+		"on": "res://assets/ui/remedios/botiquin_on.png",
+	},
+	"Frasco": {
+		"off": "res://assets/ui/remedios/frasco_off.png",
+		"on": "res://assets/ui/remedios/frasco_on.png",
+	},
+	"Paño": {
+		"off": "res://assets/ui/remedios/pano_off.png",
+		"on": "res://assets/ui/remedios/pano_on.png",
+	},
+}
+## Tamaño en pantalla de cada ícono y separación entre ellos.
+const ICON_SIZE := Vector2(96, 96)
+const ICON_SPACING := 8
+
+## Brillo detrás de cada ícono.
+const GLOW_COLOR := Color(1.0, 0.85, 0.5)
+## Grosor del brillo, como fracción del ícono. Tiene que ser menor que
+## (GLOW_PAD - 1) / 2, si no se corta en los bordes.
+const GLOW_SIZE := 0.08
+## Cuánto se agranda el rectángulo para que entre el brillo.
+const GLOW_PAD := 1.3
+## Intensidad: apagado (disponible) y prendido (en la mano). Con 0.0 no brilla.
+const GLOW_OFF := 0.35
+const GLOW_ON := 1.0
+
+const GLOW_SHADER := """
+shader_type canvas_item;
+uniform vec4 glow_color : source_color = vec4(1.0, 0.85, 0.5, 1.0);
+uniform float glow_size = 0.08;
+uniform float glow_strength = 1.0;
+uniform float pad_scale = 1.3;
+
+float inside(vec2 p) {
+	return step(0.0, p.x) * step(p.x, 1.0) * step(0.0, p.y) * step(p.y, 1.0);
+}
+
+void fragment() {
+	// El rectángulo es más grande que la imagen: se remapea el UV para que la
+	// imagen quede en el centro y sobre margen para el brillo.
+	vec2 uv = (UV - vec2(0.5)) * pad_scale + vec2(0.5);
+	vec4 base = texture(TEXTURE, uv) * inside(uv);
+
+	float g = 0.0;
+	for (int i = 0; i < 16; i++) {
+		float ang = float(i) * 0.3926991;
+		vec2 dir = vec2(cos(ang), sin(ang));
+		vec2 p1 = uv + dir * glow_size;
+		vec2 p2 = uv + dir * glow_size * 0.5;
+		g += inside(p1) * texture(TEXTURE, p1).a;
+		g += inside(p2) * texture(TEXTURE, p2).a;
+	}
+	g = clamp(g / 16.0, 0.0, 1.0) * glow_strength * glow_color.a;
+
+	float a = base.a + g * (1.0 - base.a);
+	vec3 rgb = (base.rgb * base.a + glow_color.rgb * g * (1.0 - base.a)) / max(a, 0.0001);
+	COLOR = vec4(rgb, a);
+}
+"""
+
 var debug_visible := false
 
 var _vignette: ShaderMaterial
@@ -31,7 +96,9 @@ var _center: Label
 var _status: Label
 var _target: Label
 var _debug: Label
-var _pending: Label
+var _pending: VBoxContainer
+var _icons := {}
+var _icon_textures := {}
 
 
 func build() -> void:
@@ -80,15 +147,15 @@ func build() -> void:
 	_debug.visible = debug_visible
 	add_child(_debug)
 
-	_pending = Label.new()
+	_pending = VBoxContainer.new()
 	add_child(_pending)
 	_pending.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	_pending.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_pending.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_pending.offset_right = -16.0
 	_pending.offset_top = 10.0
-	_pending.add_theme_font_size_override("font_size", 18)
+	_pending.add_theme_constant_override("separation", ICON_SPACING)
 	_pending.visible = false
+	_build_remedy_icons()
 
 
 func show_hint(text: String) -> void:
@@ -139,10 +206,19 @@ func set_target(text: String) -> void:
 	_target.visible = not text.is_empty()
 
 
-func set_pending(names: PackedStringArray, visible: bool) -> void:
-	_pending.text = "\n".join(names)
+## names = remedios que todavía no se entregaron. carried_name = el que está en
+## la mano (imagen prendida); los demás usan la apagada. Los entregados se ocultan.
+## names = remedios que todavía no se entregaron. carried_name = el que está en
+## la mano (imagen prendida); los demás usan la apagada. Los entregados se ocultan.
+func set_pending(names: PackedStringArray, visible: bool, carried_name := "") -> void:
 	_pending.visible = visible and not names.is_empty()
-
+	for item_name in _icons:
+		var icon: TextureRect = _icons[item_name]
+		icon.visible = names.has(item_name)
+		var carried: bool = item_name == carried_name
+		icon.texture = _icon_textures[item_name].get("on" if carried else "off")
+		var mat := icon.material as ShaderMaterial
+		mat.set_shader_parameter("glow_strength", GLOW_ON if carried else GLOW_OFF)
 
 func set_debug(text: String) -> void:
 	_debug.text = text
@@ -155,6 +231,37 @@ func set_debug_visible(value: bool) -> void:
 
 func toggle_debug() -> void:
 	set_debug_visible(not debug_visible)
+
+func _build_remedy_icons() -> void:
+	var shader := Shader.new()
+	shader.code = GLOW_SHADER
+	for item_name in REMEDY_ICONS:
+		var paths: Dictionary = REMEDY_ICONS[item_name]
+		var textures := {}
+		for state in ["off", "on"]:
+			if ResourceLoader.exists(paths[state]):
+				textures[state] = load(paths[state])
+		_icon_textures[item_name] = textures
+
+		var icon := TextureRect.new()
+		icon.custom_minimum_size = ICON_SIZE * GLOW_PAD
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		# La imagen llena todo el rectángulo: el shader se encarga del margen.
+		icon.stretch_mode = TextureRect.STRETCH_SCALE
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.texture = textures.get("off")
+
+		# Un material por ícono, para que cada uno tenga su propia intensidad.
+		var mat := ShaderMaterial.new()
+		mat.shader = shader
+		mat.set_shader_parameter("glow_color", GLOW_COLOR)
+		mat.set_shader_parameter("glow_size", GLOW_SIZE)
+		mat.set_shader_parameter("pad_scale", GLOW_PAD)
+		mat.set_shader_parameter("glow_strength", GLOW_OFF)
+		icon.material = mat
+
+		_pending.add_child(icon)
+		_icons[item_name] = icon
 
 
 func _add_rect(color: Color) -> ColorRect:

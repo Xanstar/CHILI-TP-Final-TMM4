@@ -4,9 +4,10 @@ Lee la cara y las manos con MediaPipe y manda por UDP un JSON por cuadro con la
 pose de la cabeza, el parpadeo y los gestos de cada mano. El juego escucha en el
 puerto 4242 (ver game/src/input/eye_input.gd).
 
-Cada mano tiene un trabajo: la derecha agarra y entrega los remedios, la
-izquierda abre y cierra la puerta. El zoom con la mano izquierda esta apagado
-por ahora (bugueaba), asi que `hand_depth` se sigue mandando pero el juego lo
+Cada mano tiene un trabajo: la derecha agarra y entrega los remedios; la
+izquierda abre y cierra la puerta cuando la miras y, con el indice estirado,
+empuja a Kaiser hacia adelante. El zoom con la mano izquierda esta apagado por
+ahora (bugueaba), asi que `hand_depth` se sigue mandando pero el juego lo
 ignora.
 
 La camara manda la POSE DE LA CABEZA, no la direccion de los ojos: los
@@ -38,6 +39,7 @@ import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
+from hands import assign_hand_sides, classify_hand
 from pose import (EYE_CORNER_A, EYE_CORNER_B, LEFT_EYE, NOSE_TIP,
                   RIGHT_EYE, ear_to_blink, eye_aspect_ratio, head_pose)
 
@@ -47,8 +49,15 @@ MODELS = Path(__file__).parent / "models"
 FACE_MODEL = MODELS / "face_landmarker.task"
 HAND_MODEL = MODELS / "gesture_recognizer.task"
 
-# Si una mano tapa la cara, se sostiene la ultima pose este tiempo.
-FACE_GRACE = 1.5
+# Si una mano tapa la cara, se sostiene la ultima pose este tiempo. Con la mano
+# izquierda cerca de la camara (para avanzar) la cara se tapa mas seguido, asi
+# que la gracia alcanza para sostener un tramo de camino.
+FACE_GRACE = 2.5
+
+# Un salto mayor a esto entre dos cuadros es mas probable que sea un landmark
+# que se fue al diablo que un movimiento real de cuello. Se descarta; si se
+# repite tres cuadros seguidos, se acepta (era un movimiento de verdad).
+MAX_ANGLE_JUMP = 25.0
 
 
 @dataclass
@@ -91,6 +100,10 @@ class Tracker:
 
         self._last_face: dict | None = None
         self._last_face_at = 0.0
+        self._face_center_x: float | None = None
+        self._last_angles: dict | None = None
+        self._spike_frames = 0
+        self._last_sides_debug: tuple | None = None
         self._last_hands = {"hand": False, "gesture": "None",
                             "left_hand": False, "left_gesture": "None",
                             "hand_depth": 0.0}
@@ -103,7 +116,7 @@ class Tracker:
 
         # Si una mano tapa la cara, MediaPipe pierde la cara un instante:
         # se sostiene la ultima pose para que la cabeza no pegue saltos.
-        if face is None and hands["hand"] and self._last_face is not None:
+        if face is None and (hands["hand"] or hands["left_hand"]) and self._last_face is not None:
             if time.time() - self._last_face_at < FACE_GRACE:
                 face = self._last_face
 
@@ -113,6 +126,7 @@ class Tracker:
             "gesture": hands["gesture"],
             "left_hand": hands["left_hand"],
             "left_gesture": hands["left_gesture"],
+            "hand_depth": hands["hand_depth"],
         }
         if face is not None:
             payload.update(face)
@@ -144,18 +158,49 @@ class Tracker:
         self._last_timestamp = now
         return now
 
+    def _filter_angles(self, angles: dict) -> dict:
+        """Descarta un salto inverosimil de la pose entre dos cuadros."""
+        if self._last_angles is None:
+            self._last_angles = angles
+            self._spike_frames = 0
+            return angles
+
+        jump = max(
+            abs(angles["head_yaw"] - self._last_angles["head_yaw"]),
+            abs(angles["head_pitch"] - self._last_angles["head_pitch"]),
+        )
+        if jump > MAX_ANGLE_JUMP:
+            self._spike_frames += 1
+            if self._spike_frames <= 2:
+                return dict(self._last_angles)
+            # Tres cuadros seguidos: no era ruido, era la cabeza moviendose.
+            self._spike_frames = 0
+
+        self._last_angles = angles
+        return angles
+
     def _read_face(self, frame, timestamp: int) -> dict | None:
         image = mp.Image(image_format=mp.ImageFormat.SRGB,
                          data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         result = self._face.detect_for_video(image, timestamp)
         if not result.face_landmarks:
+            self._last_angles = None
+            self._spike_frames = 0
             return None
 
         landmarks = result.face_landmarks[0]
         height, width = frame.shape[:2]
+        # La cara se lee del cuadro sin espejar; las manos, del espejado. Se
+        # guarda el centro de los ojos ya espejado para comparar con la mano.
+        eye_a = landmarks[EYE_CORNER_A]
+        eye_b = landmarks[EYE_CORNER_B]
+        self._face_center_x = 1.0 - (eye_a.x + eye_b.x) * 0.5
         angles = head_pose(landmarks, height, width)
         if angles is None:
+            self._last_angles = None
+            self._spike_frames = 0
             return None
+        angles = self._filter_angles(angles)
 
         # Parpadeo por Eye Aspect Ratio: no depende de la forma del ojo, asi
         # que funciona con ojos pequenos (asiaticos) que los blendshapes leen
@@ -172,6 +217,33 @@ class Tracker:
         self._last_face_at = time.time()
         return face
 
+    def _debug_sides(self, hands: list[dict], sides: list[bool]) -> None:
+        """Deja en la consola cómo se asignó cada mano, solo cuando cambia."""
+        if not hands:
+            if self._last_sides_debug is not None:
+                self._last_sides_debug = None
+                print("[manos] ninguna")
+            return
+
+        signature = tuple(
+            (bool(is_right), hand["label"])
+            for hand, is_right in zip(hands, sides)
+        )
+        if signature == self._last_sides_debug:
+            return
+        self._last_sides_debug = signature
+
+        parts = []
+        for hand, is_right in zip(hands, sides):
+            parts.append("%s cx=%.2f g=%s -> %s" % (
+                hand["label"] or "?",
+                hand["center_x"],
+                hand["gesture"],
+                "der" if is_right else "izq",
+            ))
+        face = "?" if self._face_center_x is None else "%.2f" % self._face_center_x
+        print("[manos] cara=%s  %s" % (face, " | ".join(parts)))
+
     def _read_hands(self, frame, timestamp: int) -> dict:
         state = {"hand": False, "gesture": "None", "left_hand": False, "left_gesture": "None", "hand_depth": 0.0}
         if self._frame_index % max(self.config.hand_every, 1) != 0:
@@ -184,63 +256,63 @@ class Tracker:
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=mirrored)
         result = self._hands.recognize_for_video(image, timestamp)
 
+        hands = []
         for i, landmarks in enumerate(result.hand_landmarks):
             gesture = "None"
             if i < len(result.gestures) and result.gestures[i]:
                 gesture = result.gestures[i][0].category_name
 
             # Si el reconocedor no clasifica, se intenta por la geometria de los
-            # dedos: puntas arriba de las articulaciones = palma abierta.
+            # dedos: palma abierta, puno cerrado o indice apuntando.
             if gesture == "None":
-                gesture = _classify_hand(landmarks)
+                gesture = classify_hand(landmarks)
 
-            # MediaPipe adivina la mano, y se equivoca seguido. La posicion en la
-            # imagen es mas confiable: despues de espejar, la mano derecha del
-            # jugador queda a la derecha del cuadro.
             center_x = sum(lm.x for lm in landmarks) / len(landmarks)
-            is_right = center_x > 0.5
-            if self.config.mirror_hands:
-                is_right = not is_right
+            label = ""
+            confidence = 0.0
+            if i < len(result.handedness) and result.handedness[i]:
+                category = result.handedness[i][0]
+                label = category.category_name
+                confidence = category.score
 
             # Tamano de la mano en la imagen: proxy de distancia a la camara.
-            # Mano grande = cerca, mano pequena = lejos. Era para el zoom, que
-            # esta apagado: se sigue mandando por si vuelve.
+            # Mano grande = cerca, mano pequena = lejos.
             xs = [lm.x for lm in landmarks]
             ys = [lm.y for lm in landmarks]
             box_area = (max(xs) - min(xs)) * (max(ys) - min(ys))
 
+            hands.append({
+                "gesture": gesture,
+                "center_x": center_x,
+                "label": label,
+                "confidence": confidence,
+                "box_area": box_area,
+            })
+
+        # Con dos manos manda la posicion; con una sola, la posicion respecto
+        # de la cara y, si esta centrada, la etiqueta de MediaPipe. Antes una
+        # izquierda levantada sola cerca del centro se confundia con la derecha.
+        sides = assign_hand_sides(
+            [hand["center_x"] for hand in hands],
+            [hand["label"] for hand in hands],
+            [hand["confidence"] for hand in hands],
+            self._face_center_x,
+            self.config.mirror_hands,
+        )
+
+        self._debug_sides(hands, sides)
+
+        for hand, is_right in zip(hands, sides):
             if is_right:
                 state["hand"] = True
-                state["gesture"] = gesture
+                state["gesture"] = hand["gesture"]
             else:
                 state["left_hand"] = True
-                state["left_gesture"] = gesture
-                state["hand_depth"] = box_area
+                state["left_gesture"] = hand["gesture"]
+                state["hand_depth"] = hand["box_area"]
 
         self._last_hands = state
         return state
-
-
-def _classify_hand(landmarks) -> str:
-    """Clasifica la mano por la geometria de los dedos cuando MediaPipe no la reconoce.
-
-    Cuenta cuantos dedos estan estirados (punta por encima de la articulacion).
-    4 o mas = palma abierta, 0 o 1 = puno cerrado.
-    """
-    # Indices: (punta, articulacion PIP) para indice, medio, anular, menique.
-    fingers = [(8, 6), (12, 10), (16, 14), (20, 18)]
-    extended = 0
-    for tip_idx, pip_idx in fingers:
-        if landmarks[tip_idx].y < landmarks[pip_idx].y:
-            extended += 1
-    # Pulgar: se estira hacia el lado, no hacia arriba.
-    if abs(landmarks[4].x - landmarks[3].x) > 0.04:
-        extended += 1
-    if extended >= 4:
-        return "Open_Palm"
-    if extended <= 1:
-        return "Closed_Fist"
-    return "None"
 
 
 class FakeSource:
@@ -308,9 +380,11 @@ def main() -> int:
         source = Tracker(config)
         capture = cv2.VideoCapture(config.camera)
         if not capture.isOpened():
-            print(f"No pude abrir la camara {config.camera}.")
+            print(f"No pude abrir la camara {config.camera}. "
+                  "Cerra el tracker anterior si quedo abierto.")
             return 1
         print(f"Camara {config.camera} abierta. Mandando a {config.host}:{config.port}.")
+    print("Manos: asignacion por cara/MediaPipe; movimiento por profundidad.")
     print("q en la ventana para salir, Ctrl+C en la consola para cortar.")
 
     try:

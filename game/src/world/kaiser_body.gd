@@ -9,6 +9,9 @@ extends Node3D
 const REST_LEFT := Vector3(-0.24, -0.3, -0.55)
 const REST_RIGHT := Vector3(0.24, -0.3, -0.55)
 const RAISED_RIGHT := Vector3(0.12, -0.12, -0.42)
+## La pata izquierda se estira al avanzar y se recoge al retroceder.
+const PUSH_LEFT := Vector3(-0.18, -0.34, -0.78)
+const PULL_LEFT := Vector3(-0.26, -0.28, -0.36)
 const FINGERS_PER_PAW := 3
 
 var _paws: Array[Node3D] = []
@@ -46,7 +49,7 @@ func build() -> void:
 		side = 1.0
 
 
-func apply(delta: float, contagion: float, hand_up: bool, fist: bool) -> void:
+func apply(delta: float, contagion: float, hand_up: bool, fist: bool, move_axis := 0.0) -> void:
 	_time += delta
 	var sick := clampf(contagion, 0.0, 1.0)
 
@@ -65,6 +68,17 @@ func apply(delta: float, contagion: float, hand_up: bool, fist: bool) -> void:
 
 	for i in _paws.size():
 		_paws[i].rotation.z = sin(_time * 18.0 + float(i) * 2.0) * 0.04 * sick
+
+	# Pata izquierda: se estira al avanzar y se recoge al retroceder.
+	var left := _paws[0]
+	var left_target := REST_LEFT
+	if move_axis > 0.1:
+		left_target = PUSH_LEFT
+	elif move_axis < -0.1:
+		left_target = PULL_LEFT
+	if absf(move_axis) > 0.1:
+		left_target.z += sin(_time * 16.0) * 0.02 * clampf(absf(move_axis), 0.0, 1.0)
+	left.position = left.position.lerp(left_target, 10.0 * delta)
 
 	var right := _paws[1]
 	var target := RAISED_RIGHT if hand_up else REST_RIGHT

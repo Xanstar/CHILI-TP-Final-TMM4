@@ -19,7 +19,10 @@ if not defined GODOT (
     echo No encuentro Godot.
     echo.
     echo Instalalo desde https://godotengine.org/download/windows
-    echo o deja el ejecutable en: %LOCALAPPDATA%\Programs\Godot
+    echo o deja el ejecutable portable Godot_v*_win64.exe en:
+    echo     %~dp0tools
+    echo o en:
+    echo     %LOCALAPPDATA%\Programs\Godot
     echo.
     pause
     exit /b 1

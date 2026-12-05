@@ -23,5 +23,8 @@ if errorlevel 1 (
 )
 
 echo Tracker en marcha. El juego abre en unos segundos...
-start "CHILI - tracker" "%PY%" "tracker\tracker.py"
+rem Si quedo un tracker anterior abierto, tiene la camara ocupada: se cierra.
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -match 'TP-Final---TMM4.*tracker[\\/]tracker\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>nul
+rem Los argumentos se pasan al tracker (por ejemplo: run-game.bat --mirror-hands)
+start "CHILI - tracker" "%PY%" "tracker\tracker.py" %*
 "%GODOT%" --path game

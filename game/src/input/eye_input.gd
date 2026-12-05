@@ -7,7 +7,8 @@ extends Node
 ## [member left_hand] y escucha [signal grab].
 ##
 ## Cada mano tiene un trabajo y no se mezclan: la derecha agarra los remedios,
-## la izquierda abre y cierra la puerta.
+## la izquierda abre y cierra la puerta y, con la palma abierta, empuja a Kaiser
+## hacia adelante o hacia atrás según la acerque o la aleje de la cámara.
 ##
 ## El parpadeo y el estado "ojos cerrados" son cosas distintas a propósito:
 ## [member blink] es el párpado (visual, dura un instante) y
@@ -19,8 +20,10 @@ signal grab
 const PORT := 4242
 ## Segundos sin paquetes antes de dar la lectura por perdida.
 const STALE_AFTER := 1.0
-## Qué tan rápido alcanza la pose su valor nuevo (más alto, más seco).
-const HEAD_SMOOTHING := 8.0
+## Qué tan rápido alcanza la pose su valor nuevo (más alto, más seco). Se sumaba
+## al suavizado de GazeCamera y la cabeza quedaba atrás; con 16 la respuesta es
+## más directa sin copiar el temblor del tracker.
+const HEAD_SMOOTHING := 16.0
 ## Lo mismo para los párpados: más rápido, porque un parpadeo dura poco.
 const BLINK_SMOOTHING := 25.0
 ## Por encima de esto un ojo cuenta como cerrado.
@@ -32,6 +35,31 @@ const TRACKING_GRACE := 0.4
 const PALM_HOLD := 0.15
 const FIST_HOLD := 0.05
 const GRAB_COOLDOWN := 0.5
+## Locomoción: la palma izquierda abierta funciona como un joystick de
+## profundidad. El tamaño de la mano en la imagen dice qué tan cerca está.
+const MOVE_GESTURE := "Open_Palm"## La mano tiene que quedarse quieta este tiempo para tomar el neutro.
+const MOVE_CALIBRATION_TIME := 0.5
+## Variación relativa máxima del tamaño durante la calibración. Si se mueve más,
+## se vuelve a empezar: así se aprende la distancia cómoda y no un gesto de paso.
+const MOVE_CALIBRATION_TOLERANCE := 0.20
+## Segundos sin la mano antes de olvidar el neutro. Al volver a levantarla,
+## se calibra de nuevo en la distancia donde la dejaste.
+const MOVE_RESET_AFTER := 1.0
+## Zona muerta alrededor del neutro, como fracción del tamaño de la mano.
+const MOVE_DEAD_ZONE := 0.12
+## Cuánto hay que acercar la mano para llegar a velocidad máxima (relativo).
+## Es corto a propósito: no hace falta tapar la cámara para avanzar.
+const MOVE_FORWARD_RANGE := 0.30
+## Cuánto hay que alejarla. Simétrico para que el gesto se sienta parejo.
+const MOVE_BACK_RANGE := 0.30
+## Si la mano desaparece un instante (se sale del cuadro, la tapa un reflejo),
+## se sostiene el último eje este tiempo antes de frenar.
+const MOVE_LOST_GRACE := 0.12
+## Suavizados: el tamaño de la mano tiembla y el eje no puede copiarlo.
+const MOVE_DEPTH_SMOOTHING := 14.0
+const MOVE_AXIS_SMOOTHING := 16.0
+## Debajo de este eje se considera quieto.
+const MOVE_AXIS_EPSILON := 0.02
 
 ## Hay una cara en cámara: hay lectura de cabeza confiable.
 var tracking := false
@@ -57,9 +85,17 @@ var gesture := "None"
 ## Mano izquierda a la vista: abre y cierra la puerta.
 var left_hand := false
 var left_gesture := "None"
+## Movimiento pedido por la mano izquierda: -1 = atrás, 0 = quieto, +1 = adelante.
+var left_move_axis := 0.0
+## Hay un eje distinto de cero (para el HUD y la pata).
+var left_move := false
+## La mano ya tiene un neutro calibrado: sin esto no se mueve.
+var left_move_ready := false
+## Profundidad suavizada de la mano izquierda y el neutro aprendido.
+var left_depth := 0.0
+var left_move_neutral := 0.0
 ## Tamaño de la mano izquierda en la imagen: proxy de distancia a la cámara.
-## 0 = lejos/pequeña, 1 = cerca/grande. Hoy el juego no lo usa (era para el
-## zoom); se sigue leyendo para no cambiar el protocolo.
+## 0 = lejos/pequeña, 1 = cerca/grande. Es el eje de la locomoción.
 var hand_depth := 0.0
 ## La palma derecha lleva abierta el tiempo suficiente como para elegir.
 var palm_ready := false
@@ -72,6 +108,15 @@ var _palm_missing := 0.0
 var _fist_time := 0.0
 var _cooldown := 0.0
 var _armed := true
+var _depth_ready := false
+var _hand_missing := 0.0
+var _calib_time := 0.0
+var _calib_sum := 0.0
+var _calib_count := 0
+var _calib_min := 0.0
+var _calib_max := 0.0
+var _axis := 0.0
+var _last_move_ok := false
 
 
 func _ready() -> void:
@@ -92,6 +137,7 @@ func _process(delta: float) -> void:
 		_watch_for_stall(delta)
 
 	_update_grab(delta)
+	_update_move(delta)
 
 
 ## Con una mano abierta delante de la cara la lectura de mirada se ensucia.
@@ -183,6 +229,7 @@ func _watch_for_stall(delta: float) -> void:
 		left_hand = false
 		left_gesture = "None"
 		hand_depth = 0.0
+		_reset_move()
 		_release_eyes(delta)
 
 
@@ -213,3 +260,112 @@ func _update_grab(delta: float) -> void:
 		_fist_time = 0.0
 		_cooldown = GRAB_COOLDOWN
 		grab.emit()
+
+
+## Locomoción con la palma izquierda abierta. El tamaño de la mano en la imagen
+## hace de profundidad: más grande = más cerca de la cámara = avanzar; más
+## chica = retroceder. Antes de mover hay que calibrar el neutro.
+func _update_move(delta: float) -> void:
+	var move_hand := left_hand and _gesture_allows_move(left_gesture)
+
+	if left_hand:
+		_hand_missing = 0.0
+		_last_move_ok = move_hand
+		if not _depth_ready:
+			left_depth = hand_depth
+			_depth_ready = true
+		else:
+			left_depth = lerpf(left_depth, hand_depth,
+				_approach(MOVE_DEPTH_SMOOTHING, delta))
+	else:
+		_hand_missing += delta
+		if _hand_missing >= MOVE_RESET_AFTER:
+			_reset_move()
+
+	# Al perder la mano por un instante se sigue con el último eje; así un
+	# cuadro que no la detecta no frena el camino de golpe.
+	var holding := move_hand or (_hand_missing > 0.0
+		and _hand_missing <= MOVE_LOST_GRACE and _last_move_ok)
+
+	var target := 0.0
+	if holding and _depth_ready:
+		if not left_move_ready:
+			_calibrate_depth(delta)
+		if left_move_ready:
+			target = _axis_from_depth(left_depth)
+
+	_axis = lerpf(_axis, target, _approach(MOVE_AXIS_SMOOTHING, delta))
+	if absf(_axis) < MOVE_AXIS_EPSILON:
+		_axis = 0.0
+	left_move_axis = _axis
+	left_move = absf(_axis) >= MOVE_AXIS_EPSILON
+
+
+## El tracker a veces devuelve "None" con la mano abierta (no la clasifica),
+## así que también se acepta. El puño queda para la puerta y el índice no se
+## usa para caminar: con esas dos posturas el eje se apaga.
+func _gesture_allows_move(gesture: String) -> bool:
+	return gesture == MOVE_GESTURE or gesture == "None"
+
+
+## Aprende el tamaño de la mano en la posición neutra. Exige que la palma esté
+## quieta: si se mueve más que la tolerancia, se descarta y empieza de nuevo.
+func _calibrate_depth(delta: float) -> void:
+	if _calib_count == 0:
+		_calib_min = left_depth
+		_calib_max = left_depth
+	_calib_min = minf(_calib_min, left_depth)
+	_calib_max = maxf(_calib_max, left_depth)
+
+	var mean := left_depth
+	if _calib_count > 0:
+		mean = _calib_sum / float(_calib_count)
+	var tolerance := maxf(mean * MOVE_CALIBRATION_TOLERANCE, 0.0015)
+	if _calib_count > 0 and (_calib_max - _calib_min) > tolerance:
+		_clear_calibration_samples()
+		return
+
+	_calib_sum += left_depth
+	_calib_count += 1
+	_calib_time += delta
+	if _calib_time >= MOVE_CALIBRATION_TIME:
+		left_move_neutral = _calib_sum / float(_calib_count)
+		left_move_ready = true
+		_clear_calibration_samples()
+		print("[EyeInput] mano izquierda calibrada: %.3f" % left_move_neutral)
+
+
+## Convierte la diferencia de tamaño respecto del neutro en un eje [-1, 1].
+func _axis_from_depth(depth: float) -> float:
+	if left_move_neutral <= 0.0001:
+		return 0.0
+	var diff := depth - left_move_neutral
+	var dead := left_move_neutral * MOVE_DEAD_ZONE
+	if diff > dead:
+		var t := clampf((diff - dead) / (left_move_neutral * MOVE_FORWARD_RANGE), 0.0, 1.0)
+		return pow(t, 0.8)
+	if diff < -dead:
+		var t := clampf((-diff - dead) / (left_move_neutral * MOVE_BACK_RANGE), 0.0, 1.0)
+		return -pow(t, 0.8)
+	return 0.0
+
+
+func _clear_calibration_samples() -> void:
+	_calib_time = 0.0
+	_calib_sum = 0.0
+	_calib_count = 0
+	_calib_min = 0.0
+	_calib_max = 0.0
+
+
+func _reset_move() -> void:
+	left_move_ready = false
+	left_move_axis = 0.0
+	left_move = false
+	left_depth = 0.0
+	left_move_neutral = 0.0
+	_axis = 0.0
+	_depth_ready = false
+	_hand_missing = 0.0
+	_last_move_ok = false
+	_clear_calibration_samples()

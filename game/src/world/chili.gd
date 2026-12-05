@@ -1,51 +1,68 @@
 class_name Chili
 extends Node3D
-## CHILI: el bicho que se muere en el piso.
+## CHILI: el bicho que se muere en el piso, como imagen 2D.
 ##
-## No decide nada: solo se dibuja según la gravedad que le pasa el juego y se
-## arrastra hacia la puerta cuando Kaiser quiere irse.
+## Son 12 cuadros de su transformación: el 1 es sano y el 12 es la muerte. El
+## cuadro sale de [member gravity] (0 = sano, 1 = crítico), que escribe el juego.
+## Cuando la gravedad cambia, la imagen no salta: pasa por los cuadros
+## intermedios, como un gif (también hacia atrás cuando lo medicás).
 
-## Tamaño del cuerpo (0 = sano, 1 = crítico). Lo escribe el juego.
+const FRAME_PATH := "res://assets/chili/chilli%d.png"
+const FRAME_COUNT := 12
+## Alto de la imagen en el mundo, en metros. El ancho sale de la proporción.
+const DISPLAY_HEIGHT := 1.5
+## Cuadros por segundo cuando pasa de un cuadro a otro.
+const FRAME_FPS := 6.0
+## true si los PNG tienen fondo negro sólido en vez de transparente.
+const BLACK_BACKGROUND := false
+
+## Qué tan enfermo está (0 = sano, 1 = crítico). Lo escribe el juego.
 var gravity := 0.35
 
 var base_position := Vector3.ZERO
 
-var _skin: StandardMaterial3D
-var _lump: MeshInstance3D
-var _ears: Array[MeshInstance3D] = []
-var _spots: Array[MeshInstance3D] = []
-var _spot_material: StandardMaterial3D
+var _frames: Array[Texture2D] = []
+var _quad: MeshInstance3D
+var _mesh: QuadMesh
+var _material: StandardMaterial3D
 var _light: OmniLight3D
+var _shown := 0.0
+var _last_index := -1
 var _time := 0.0
 
 
 func build() -> void:
 	base_position = position
-	_skin = Shapes.material(Color(0.9, 0.88, 0.85))
 
-	Shapes.add_mesh(self, Shapes.sphere(0.28), _skin, Vector3(0, 0.28, 0))
-	Shapes.add_mesh(self, Shapes.sphere(0.17), _skin, Vector3(0, 0.58, 0.1))
+	for i in range(1, FRAME_COUNT + 1):
+		var path := FRAME_PATH % i
+		if ResourceLoader.exists(path):
+			_frames.append(load(path) as Texture2D)
+		else:
+			push_warning("Chili: falta %s" % path)
+			_frames.append(null)
 
-	var eye := Shapes.material(Color.BLACK)
-	Shapes.add_mesh(self, Shapes.sphere(0.025), eye, Vector3(-0.065, 0.62, 0.25))
-	Shapes.add_mesh(self, Shapes.sphere(0.025), eye, Vector3(0.065, 0.62, 0.25))
+	_material = StandardMaterial3D.new()
+	_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	# Siempre de frente a la cámara, pero parado.
+	_material.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+	_material.billboard_keep_scale = true
+	_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if BLACK_BACKGROUND:
+		_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 
-	for side in [-1.0, 1.0]:
-		_ears.append(Shapes.add_mesh(self, Shapes.capsule(0.045, 0.4), _skin,
-			Vector3(side * 0.07, 0.85, 0.08)))
+	_mesh = QuadMesh.new()
+	_quad = MeshInstance3D.new()
+	_quad.mesh = _mesh
+	_quad.material_override = _material
+	_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# El origen de CHILI es el piso: la imagen se apoya ahí.
+	_quad.position = Vector3(0, DISPLAY_HEIGHT * 0.5, 0)
+	add_child(_quad)
 
-	_lump = Shapes.add_mesh(self, Shapes.sphere(0.1), Shapes.material(Color(0.35, 0.25, 0.3)),
-		Vector3(0.22, 0.25, 0.15))
-
-	_spot_material = Shapes.material(Color(0.3, 0.7, 0.2), Color(0.3, 0.9, 0.2), 0.5)
-	var spot_positions := [
-		Vector3(-0.1, 0.35, 0.24), Vector3(0.08, 0.2, 0.26), Vector3(0.0, 0.42, 0.24),
-		Vector3(-0.18, 0.2, 0.2), Vector3(0.15, 0.4, 0.2), Vector3(0.0, 0.14, 0.24),
-	]
-	for spot_at in spot_positions:
-		var spot := Shapes.add_mesh(self, Shapes.sphere(0.035), _spot_material, spot_at)
-		spot.visible = false
-		_spots.append(spot)
+	_shown = float(_target_frame())
+	_show_frame(roundi(_shown))
 
 	_light = Shapes.add_light(self, Vector3(0, 1.2, 0.6), Color(0.75, 0.9, 0.85), 0.8, 3.5)
 
@@ -55,25 +72,39 @@ func apply(delta: float, bait: float, flash: float) -> void:
 	_time += delta
 	var sick := clampf(gravity, 0.0, 1.0)
 
-	_skin.albedo_color = Color(0.9, 0.88, 0.85).lerp(Color(0.45, 0.3, 0.4), sick)
-	_lump.scale = Vector3.ONE * (0.5 + sick * 1.8)
-	for ear in _ears:
-		ear.rotation.z = -signf(ear.position.x) * deg_to_rad(sick * 60.0)
+	# Avanza (o retrocede) de a un cuadro por vez hacia el que le toca.
+	_shown = move_toward(_shown, float(_target_frame()), FRAME_FPS * delta)
+	var index := clampi(roundi(_shown), 0, FRAME_COUNT - 1)
+	if index != _last_index:
+		_show_frame(index)
 
-	var visible_spots := int(sick * _spots.size() + 0.5)
-	for i in _spots.size():
-		_spots[i].visible = i < visible_spots
-
-	_spot_material.emission_energy_multiplier = 0.4 + bait * 2.0
+	# La tentación y la entrega iluminan la imagen.
+	var glow := 1.0 + bait * 0.4 + flash * 1.5
+	_material.albedo_color = Color(glow, glow, glow, 1.0)
+	# Temblor: más fuerte mientras más enfermo.
+	_quad.position.x = sin(_time * 28.0) * 0.01 * sick * (1.0 + bait * 2.0)
 	_light.light_energy = 0.8 + bait * 2.5 + flash * 4.0
-	rotation.z = sin(_time * 28.0) * 0.03 * sick * (1.0 + bait * 2.0)
 
 
 ## Se arrastra hacia [param target] una fracción [param amount] del camino.
 func pull_towards(target: Vector3, amount: float, delta: float) -> void:
 	position = base_position.lerp(target, amount * 0.85)
-	if amount > 0.02:
-		var direction := target - base_position
-		rotation.y = lerp_angle(rotation.y, atan2(direction.x, direction.z), 4.0 * delta)
-	else:
-		rotation.y = lerp_angle(rotation.y, 0.0, 4.0 * delta)
+
+
+## Gravedad 0 = cuadro 1 (sano), gravedad 1 = cuadro 12 (la muerte).
+func _target_frame() -> int:
+	return clampi(roundi(clampf(gravity, 0.0, 1.0) * (FRAME_COUNT - 1)), 0, FRAME_COUNT - 1)
+
+
+func _show_frame(index: int) -> void:
+	_last_index = index
+	var texture := _frames[index]
+	_material.albedo_texture = texture
+	_quad.visible = texture != null
+	if texture != null:
+		var aspect := float(texture.get_width()) / float(texture.get_height())
+		_mesh.size = Vector2(DISPLAY_HEIGHT * aspect, DISPLAY_HEIGHT)
+
+## Número del cuadro (1 a 12) que se está mostrando ahora.
+func frame_number() -> int:
+	return _last_index + 1

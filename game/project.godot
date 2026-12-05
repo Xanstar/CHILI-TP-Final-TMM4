@@ -19,6 +19,8 @@ config/icon="res://icon.svg"
 [autoload]
 
 EyeInput="*res://src/input/eye_input.gd"
+Sound="*uid://dud3t11f7onhg"
+GameFlow="*uid://cfvlasn05t8lx"
 
 [display]
 
