@@ -471,6 +471,62 @@ del centro exacto. Se agregaron tres ayudas que no reemplazan la puntería:
 Archivos: `game/src/game/gaze_camera.gd`, `game/src/game/main.gd`,
 `game/src/input/eye_input.gd`, `game/dev/smoke.gd`.
 
+### 5.10 Espejo funcional
+
+El baño ya tenía un espejo en el GLB, pero era una superficie opaca. Ahora
+refleja de verdad:
+
+- **Cámara reflejada.** `planar_mirror.gd` elige el espejo más cercano a la
+  cámara (`Mirror_001`), calcula su plano con el AABB y crea un `SubViewport` con
+  una `Camera3D` reflejada en ese plano. El vidrio es un quad que muestrea el
+  render con `SCREEN_UV`, así el reflejo coincide con el espejo.
+- **La pared no tapa la vista.** La cámara reflejada queda detrás de la pared
+  del espejo. Las mallas de pared, marco y pasillo que quedan entre esa cámara y
+  el vidrio se pasan a la capa 2 y se excluyen del render del espejo; la cámara
+  principal las sigue viendo.
+- **Rendimiento.** El reflejo se actualiza solo cuando el espejo está en el cono
+  de la cámara y se renderiza a `render_scale` (60 %) de la ventana.
+- **Corrección de orientación.** Si la cámara reflejada queda con el eje derecho
+  invertido, el shader espeja la UV para que la imagen no salga al revés.
+
+Archivos: `game/src/world/planar_mirror.gd` (nuevo), `game/main.tscn`,
+`game/src/game/main.gd`, `game/dev/mirror_shot.gd` y `mirror_shot.tscn`
+(nuevos).
+
+### 5.11 Manos, muñeco y cinemática
+
+Se incorporaron los assets de Kaiser que faltaban:
+
+- **Manos 2D.** `first_person_hands.gd` muestra las manos abiertas/cerradas en
+  los bordes inferiores de la pantalla. Cada una tiene cinco etapas de
+  transformación; el contagio elige la etapa, igual que en el muñeco del espejo.
+  La derecha va espejada, se cierra al agarrar y se levanta al tener la mano a la
+  vista; la izquierda se levanta al avanzar o al manejar la puerta.
+- **Muñeco en el espejo.** `kaiser_doll.gd` reemplaza a las patas procedurales
+  de `kaiser_body.gd` (borrado). Usa las **cinco imágenes nuevas renderizadas en
+  3D** en un **billboard cruzado**: dos planos con la misma imagen a 90°, y el
+  conjunto gira con la mirada del jugador. Se recortó el fondo negro a alfa, se
+  normalizaron a un canvas común y el contagio elige la etapa. Como los planos
+  son de doble cara, el muñeco se funde cuando el jugador no mira el espejo; así
+  no aparece la cara desde atrás. Queda detrás del jugador, sobre el piso, en una
+  capa que solo ve la cámara reflejada del espejo
+  (`PlanarMirror.KAISER_LAYER`). La cámara principal no lo ve. Con una sola vista
+  no se puede mostrar un perfil real: el cruce da volumen y movimiento sin pedir
+  más posturas.
+- **Cinemática real.** El MP4 de `Downloads\kaiser` se convirtió a OGG Theora
+  1280×720 (`assets/video/intro.ogv`). `GameFlow` la reproduce después del
+  inicio; se eliminó el texto de relleno "cinemática". Si falta el archivo, queda
+  una pantalla negra y avanza a los 5 s.
+- **Limpieza de arte.** Los cuadros 5 de las manos tenían rectángulos de fondo
+  (verde y rosa) que no eran parte del dibujo; se volvieron transparentes para
+  que la etapa final no muestre parches.
+
+Archivos: `game/src/ui/first_person_hands.gd` (nuevo),
+`game/src/world/kaiser_doll.gd` (nuevo), `game/src/world/kaiser_body.gd`
+(borrado), `game/assets/ui/hands/`, `game/assets/ui/kaiser/`,
+`game/assets/video/intro.ogv`, `game/main.tscn`, `game/src/game/main.gd`,
+`game/src/flow/game_flow.gd`.
+
 ---
 
 ## 6. Cambios narrativos y de escenario

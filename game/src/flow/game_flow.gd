@@ -99,9 +99,9 @@ func _start_cinematic() -> void:
 		_label.visible = false
 	else:
 		_video.visible = false
-		# Placeholder: el cartel se va cuando llegue el video real.
-		_label.text = "cinemática"
-		_label.visible = true
+		# Sin video: pantalla negra, sin texto. El _process de CINEMATICA
+		# avanza a JUEGO después de CINEMATIC_FALLBACK_SECONDS.
+		_label.visible = false
 
 
 func _on_video_finished() -> void:

@@ -81,6 +81,22 @@ asoma unos grados (hasta 7° horizontal y 4° vertical) para centrarlo. Además,
 gesto de agarre acepta el remedio más cercano dentro de un cono más amplio, así
 que no hace falta clavarlo en el centro de la pantalla.
 
+**Espejo funcional.** El espejo del lavabo ya no es una textura muerta: renderiza
+la escena desde una cámara reflejada en su plano. Se actualiza solo cuando está a
+la vista y a media resolución, para no castigar el rendimiento. La pared que
+queda detrás del vidrio se excluye del render del espejo para que no tape el
+baño.
+
+**Manos y muñeco.** Las manos en primera persona son los PNG de Kaiser (abierta
+y cerrada, cinco etapas de contagio). El cuerpo que aparece en el espejo usa las
+**cinco imágenes nuevas renderizadas en 3D** en un billboard cruzado: dos planos
+con la misma imagen a 90°, y el conjunto gira con la mirada. Se recortó el fondo
+negro a alfa. El contagio elige la etapa. Como los planos son de doble cara, el
+muñeco se **funde cuando no mirás el espejo**, para que la cara no aparezca desde
+atrás. La cámara principal no lo ve; solo lo refleja el espejo. La cinemática es
+el video real, no el cartel de “cinemática”: el MP4 se convirtió a OGG Theora
+porque Godot no reproduce MP4 de forma nativa.
+
 En el medio del desarrollo se agregó un modo con mouse y tecla `E` para poder
 probar sin cámara. **Ese modo ya no existe**: se sacó entero (mouse_input,
 free-look, `E`, `WASD`, `P`, `C`, `Esc`, `F1`, `F2`, `Enter`, `--mouse`). Los
@@ -102,20 +118,25 @@ game/                  Proyecto Godot 4.6 (esta es la carpeta que se abre)
       main.gd          Orquestador: reglas, estados, finales y HUD
       gaze_camera.gd   La cabeza de Kaiser: mirada y giro de 360°
       player_mover.gd  La cápsula: avance, freno y colisión con el baño
+      planar_mirror.gd El espejo del lavabo: cámara reflejada y vidrio
     world/
       room.gd          El baño, la puerta del GLB, las luces
       chili.gd         CHILI: deterioro, respiración, posición
       door.gd          Estado de la puerta
       pickup.gd        Un remedio: modelo, apoyo, brillo, entrega
-      kaiser_body.gd   Las patas y el contagio visual
+      kaiser_doll.gd   El muñeco del espejo: billboard cruzado con los renders 3D
     core/
       shapes.gd        Fábrica de mallas, materiales y luces
       cli.gd           Banderas de línea de comandos
     ui/
+      first_person_hands.gd Las manos 2D de Kaiser (5 etapas)
       hud.gd           Viñeta, párpados, lista, objetivo, finales
   assets/
     bathroom/          El baño (GLB de itch.io, licencia sin confirmar)
     remedies/          Botiquín, frasco y paño (GLB CC0 de Grab3D)
+    ui/hands/          Manos abiertas/cerradas por etapa de contagio
+    ui/kaiser/         Renders 3D del muñeco, una etapa por imagen
+    video/intro.ogv    Cinemática (convertida del MP4 original)
   dev/                 Herramientas de verificación (sección 7)
 tracker/
   tracker.py           Cámara -> UDP: cabeza, parpadeo y gestos
@@ -187,6 +208,21 @@ colisión, así que cerrada bloquea y abierta libera el hueco. El eje llega ya
 decidido desde `main.gd`: positivo avanza (más rápido) y negativo retrocede (más
 lento, `back_speed`).
 
+### `PlanarMirror`
+
+```gdscript
+func setup(room: Node, viewer: Camera3D) -> void
+func save_debug_image(path: String) -> void   # solo para dev/mirror_shot
+```
+
+`setup()` busca el espejo más cercano a la cámara (en el baño jugable es
+`Mirror_001`), mide su AABB para ubicar el vidrio y crea un `SubViewport` con una
+cámara reflejada. El vidrio es un quad que muestrea ese render con `SCREEN_UV`.
+La pared y el marco que quedan entre la cámara reflejada y el vidrio se sacan del
+render del espejo (capa 2), así no tapan el baño; la cámara principal los sigue
+viendo. El reflejo se actualiza solo cuando el espejo entra en el cono de la
+cámara y se renderiza a `render_scale` de la ventana.
+
 ### Detección de la cabeza
 
 `pose.py` proyecta la nariz sobre el eje real de los ojos: el componente a lo
@@ -242,15 +278,24 @@ func deliver()
 la base, así que `at.y` es la altura de la superficie. El brillo se pinta sobre
 los materiales del propio modelo.
 
-### `Room`, `Chili`, `KaiserBody`, `Hud`
+### `Room`, `Chili`, `KaiserDoll`, `FirstPersonHands`, `Hud`
 
 ```gdscript
 room.build(clear_zones)          # construye el baño y busca la puerta del GLB
 room.set_door_closed(closed)
 chili.apply(delta, bait, flash)
-kaiser.apply(delta, contagion, hand_up, fist, pushing)   # pushing = avance
+kaiser.apply(delta, contagion, camera, floor_y)   # muñeco del espejo
+hands.apply(delta, contagion, right_visible, right_fist,
+	left_visible, left_fist, left_move)
 hud.set_pending(names, visible); hud.set_target(text); hud.set_status(text)
 ```
+
+`kaiser` es el muñeco del espejo: un billboard cruzado (dos planos a 90°) detrás
+del jugador, con las cinco imágenes renderizadas en 3D, que gira con la mirada.
+El contagio elige la etapa. Se funde cuando el jugador deja de mirar el espejo,
+así el cruce de doble cara no muestra la cara desde atrás. `hands` son las dos
+manos 2D del HUD, con sus cinco etapas PNG. La mano derecha se cierra al agarrar
+y la izquierda al cerrar la puerta; el avance levanta la izquierda.
 
 ---
 
@@ -264,6 +309,10 @@ hud.set_pending(names, visible); hud.set_target(text); hud.set_status(text)
 | Velocidad, aceleración y colisión del avance | exports de `player_mover.gd` (`speed`, `back_speed`, `acceleration`, `braking`, `body_*`) |
 | Cómo se siente el giro de la cabeza | exports de `gaze_camera.gd` (`gain`, `pitch_gain`, `dead_zone`, `pitch_bias`, `max_pitch_*`, `edge_*`) |
 | Cuánto se asoma la cámara a un remedio | `assist_*` en `gaze_camera.gd` y `GRAB_FALLBACK_ANGLE` en `main.gd` |
+| Resolución y margen del espejo | `render_scale`, `surface_margin` y `tint` en el nodo `Mirror` |
+| Etapas de las manos | `assets/ui/hands/`; el contagio elige 1–5 |
+| Etapas del muñeco del espejo | `assets/ui/kaiser/`; el contagio elige 1–5 |
+| La cinemática | `CINEMATIC_PATH` en `game_flow.gd` y `assets/video/intro.ogv` |
 | Qué cuenta como "estar mirando" | `focus_angle`, `remedy_angle` y el cono de lock-on en `main.gd` |
 | El texto de los finales | `ENDINGS` en `main.gd` |
 | La geometría o la decoración del baño | `room.gd` |
@@ -316,6 +365,17 @@ python tracker/tracker.py --help
 ```
 
 En Windows, `run-game.bat --mirror-hands` pasa esa bandera al tracker.
+
+### Cinemática
+
+La cinemática vive en `game/assets/video/intro.ogv` y reemplaza al cartel de
+texto. Godot no reproduce MP4 de forma nativa; si la cambiás, convertí el MP4
+con ffmpeg:
+
+```bash
+ffmpeg -i nueva.mp4 -vf scale=1280:720 -c:v libtheora -q:v 8 \
+    -c:a libvorbis -q:a 5 game/assets/video/intro.ogv
+```
 
 `--fake` es la forma de trabajar en el código sin webcam: manda datos sintéticos
 por el mismo protocolo, así el juego se comporta igual que con cámara.
@@ -387,6 +447,8 @@ python tracker/test_hands.py                              # MANOS: OK
   elegir los tres lugares.
 - **`dev/remedy_shot.tscn`**, **`blackout_shot.tscn`**, **`door_shot.tscn`**
   renderizan una toma fija de cada cosa para revisarla sin jugar.
+- **`dev/mirror_shot.tscn`** arma el baño con esferas de prueba y guarda en
+  `user://` la vista principal y el render interno del espejo.
 - **`tracker/probe.py`** prueba la detección en vivo: abre la cámara, guía por
   seis posiciones y guarda un JSON con lecturas y un PNG por fase. Sirve para
   separar "no detecta la cara" de "los ángulos no se mueven".
@@ -449,6 +511,19 @@ Lo que falta o está flojo, ordenado por prioridad:
   el dibujo.
 - **La sensibilidad del gesto está calibrada a ojo.** `PALM_HOLD`, `FIST_HOLD` y
   `GRAB_COOLDOWN` en `eye_input.gd` pueden necesitar ajuste con otras cámaras.
+- **El espejo del lavabo es el único reflectante.** El otro `Mirror` del GLB
+  está en una copia lejana del cuarto y queda sin reflejo. El render del espejo
+  usa una pared menos (`Wall_Dam1...` y las del pasillo) para que la cámara
+  reflejada no quede tapada; si se cambia el baño, revisar `_exclude_blockers_behind`.
+- **Las manos y el muñeco tienen cinco etapas fijas.** No son animaciones: el
+  contagio elige la imagen 1–5. Las manos usan `assets/ui/hands` y el muñeco usa
+  los renders 3D de `assets/ui/kaiser` en un billboard cruzado de dos planos que
+  gira con la mirada y se funde cuando no mirás el espejo. Para volumen real
+  habría que pasar a un GLB o a un relieve con mapa de profundidad; las imágenes
+  nuevas ya tienen el sombreado 3D pintado y el cruce les da algo de volumen al
+  girar.
+- **La cinemática pesa ~9 MB.** Está en OGG Theora (1280×720) porque Godot no
+  reproduce MP4; el comando de conversión está en la sección 6.
 - **Los spawns están fijos.** Se eligen editando `main.gd` o
   `user://positions.cfg`.
 

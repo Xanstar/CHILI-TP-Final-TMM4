@@ -138,9 +138,11 @@ const ENDINGS := {
 @onready var room: Room = $Room
 @onready var chili: Chili = $Chili
 @onready var camera: GazeCamera = $Camera
-@onready var kaiser: KaiserBody = $Camera/Kaiser
+@onready var kaiser: KaiserDoll = $Kaiser
 @onready var hud: Hud = $Hud
+@onready var hands: FirstPersonHands = $Hud/Hands
 @onready var mover: PlayerMover = $Mover
+@onready var mirror: PlanarMirror = $Mirror
 
 var remedies: Array[Pickup] = []
 
@@ -222,6 +224,9 @@ func _ready() -> void:
 	_build_layout()
 	_apply_spawn()
 	_setup_mover()
+	# El muñeco de Kaiser solo lo ve el espejo; la cámara principal no.
+	camera.cull_mask &= ~PlanarMirror.KAISER_LAYER
+	mirror.setup(room, camera)
 	chili.build()
 	kaiser.build()
 	hud.build()
@@ -625,8 +630,10 @@ func _update_views(delta: float) -> void:
 	for remedy in remedies:
 		remedy.set_highlight(_highlight_for(remedy))
 
-	kaiser.apply(delta, contagion, EyeInput.hand,
-		EyeInput.gesture == "Closed_Fist",
+	kaiser.apply(delta, contagion, camera, FLOOR_Y, mirror.plane_point())
+	hands.apply(delta, contagion,
+		EyeInput.hand, EyeInput.gesture == "Closed_Fist",
+		EyeInput.left_hand, EyeInput.left_gesture == "Closed_Fist",
 		EyeInput.left_move_axis if not finished else 0.0)
 
 	hud.set_vignette(fascination * 0.4 + contagion * 0.9)
